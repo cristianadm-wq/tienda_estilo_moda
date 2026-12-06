@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111111">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111111"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black"><link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}"><link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='icons/icon.svg') }}">
   <title>{% block titulo %}Tienda Estilo Moda · Sneakers & Streetwear{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap/css/bootstrap.min.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='estilos.css') }}">
 </head>
@@ -24,6 +24,15 @@
 <main><div class="container pt-3">{% with mensajes = get_flashed_messages(with_categories=true) %}{% if mensajes %}<div class="flash-stack">{% for categoria, mensaje in mensajes %}<div class="alert alert-{{ categoria }} alert-dismissible fade show" role="alert">{{ mensaje }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button></div>{% endfor %}</div>{% endif %}{% endwith %}</div>{% block contenido %}{% endblock %}</main>
 <footer class="store-footer mt-5"><div class="container py-4 d-flex flex-wrap justify-content-between gap-2"><span class="fw-bold">TIENDA ESTILO MODA</span><span>Streetwear para todos los días · Pago simulado · Sin cobros reales</span></div></footer>
 <script src="{{ url_for('static', filename='bootstrap/js/bootstrap.bundle.min.js') }}"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("/sw.js").catch(function (error) {
+      console.warn("No se pudo registrar la PWA:", error);
+    });
+  });
+}
+</script>
 <script>
 (function(){
   function actualizarDrops(){document.querySelectorAll('[data-countdown]').forEach(function(el){var target=Date.parse(el.dataset.countdown);if(!Number.isFinite(target)){el.textContent='Lanzamiento programado';return;}var ms=target-Date.now();if(ms<=0){el.textContent='Drop disponible';el.classList.add('text-success');return;}var dias=Math.floor(ms/86400000);var horas=Math.floor((ms%86400000)/3600000);var min=Math.floor((ms%3600000)/60000);var seg=Math.floor((ms%60000)/1000);el.textContent=(dias?dias+' d ':'')+String(horas).padStart(2,'0')+':'+String(min).padStart(2,'0')+':'+String(seg).padStart(2,'0');});}

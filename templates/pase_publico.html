@@ -1,0 +1,33 @@
+{% extends 'base_tienda.html' %}
+{% block titulo %}Pase {{ pedido.pase.folio_publico }} · Tienda Estilo Moda{% endblock %}
+{% block contenido %}
+<section class="container py-5">
+  <div class="smartpass-card mx-auto" style="max-width:760px">
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+      <div><p class="eyebrow mb-1">TIENDA ESTILO MODA · SMARTPASS</p><h1 class="section-title mb-1">Pase de retiro</h1><p class="text-secondary mb-0">Folio {{ pedido.pase.folio_publico }}</p></div>
+      <span class="pass-state pass-{{ pedido.pase.estado|lower }}">{{ pedido.pase.estado }}</span>
+    </div>
+    <hr>
+    <div class="row g-4 align-items-center">
+      <div class="col-md-5 text-center"><img class="pass-qr-img" src="{{ url_for('qr_pase', token=pedido.pase.token_qr) }}" alt="Código QR del pase"><p class="small text-secondary mt-2 mb-0">Presenta este código al personal de la tienda.</p></div>
+      <div class="col-md-7">
+        <div class="summary-line"><span>Cliente</span><strong>{{ pedido.cliente.nombre }}</strong></div>
+        <div class="summary-line"><span>Pedido</span><span>{{ pedido._id }}</span></div>
+        <div class="summary-line"><span>Fecha de compra</span><span>{{ pedido.creado_en|fecha_corta }}</span></div>
+        <div class="summary-line"><span>Vence</span><span>{{ pedido.pase.vence_en|fecha_corta }}</span></div>
+        {% if pedido.pase.utilizado_en %}<div class="summary-line"><span>Utilizado</span><span>{{ pedido.pase.utilizado_en|fecha_corta }}</span></div>{% endif %}
+        <hr><h2 class="h5 fw-bold">Productos del pedido</h2>
+        {% for item in pedido.get('items', []) %}
+          <div class="summary-line"><span>{{ item.nombre }} × {{ item.cantidad }}{% if item.talla %}<small class="d-block text-secondary">Talla {{ item.talla }} · {{ item.color }}</small>{% endif %}</span><span>{{ item.subtotal|moneda }}</span></div>
+        {% endfor %}
+        <div class="summary-line summary-total"><span>Total</span><span>{{ pedido.total|moneda }}</span></div>
+      </div>
+    </div>
+    {% if pedido.pase.estado == 'ACTIVO' %}<div class="alert alert-success mt-4 mb-0">Tu pase está activo y pendiente de validación.</div>
+    {% elif pedido.pase.estado == 'UTILIZADO' %}<div class="alert alert-secondary mt-4 mb-0">Este pase ya fue utilizado. La primera validación quedó registrada.</div>
+    {% elif pedido.pase.estado == 'VENCIDO' %}<div class="alert alert-warning mt-4 mb-0">La vigencia de este pase terminó.</div>
+    {% else %}<div class="alert alert-danger mt-4 mb-0">Este pase fue cancelado y no es válido para retirar el pedido.</div>{% endif %}
+    <div class="d-flex flex-wrap gap-2 mt-4"><a class="btn btn-outline-dark" href="{{ url_for('tienda') }}">Volver a la tienda</a><button class="btn btn-dark" type="button" onclick="navigator.share ? navigator.share({title:'Mi pase Tienda Estilo Moda',url:location.href}) : navigator.clipboard.writeText(location.href)">Compartir pase</button></div>
+  </div>
+</section>
+{% endblock %}

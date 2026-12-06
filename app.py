@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from hmac import compare_digest
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
 from bson import ObjectId
 from dotenv import load_dotenv
@@ -61,7 +61,13 @@ METODOS_PAGO = {
     "contra_entrega_demo": "Pago contra entrega (demostración)",
 }
 CARRITO_MAX_CANTIDAD = 10
-TIEMPO_RESERVA_MINUTOS = 1
+TIEMPO_RESERVA_MINUTOS = 5
+# Vigencia del pase de retiro después de confirmar el pedido.
+# Puede ajustarse en Render mediante PASE_VIGENCIA_DIAS.
+try:
+    PASE_VIGENCIA_DIAS = max(1, int(os.environ.get("PASE_VIGENCIA_DIAS", "7")))
+except (TypeError, ValueError):
+    PASE_VIGENCIA_DIAS = 7
 
 # La colección conserva el historial de reservas. Solo puede existir una reserva
 # temporal activa por visitante, producto y variante; las canceladas, vencidas y
@@ -115,6 +121,21 @@ if not indice_objetivo_presente:
 reservas.create_index("vence_en")
 reservas.create_index([("producto_id", 1), ("estado", 1)], name="reservas_por_producto_estado")
 
+# Los pases QR se guardan dentro del pedido existente; los pedidos antiguos
+# no se modifican y quedan fuera de estos índices sparse.
+pedidos.create_index(
+    "pase.token_qr",
+    unique=True,
+    sparse=True,
+    name="pedido_pase_token_qr_unico",
+)
+pedidos.create_index(
+    "pase.folio_publico",
+    unique=True,
+    sparse=True,
+    name="pedido_pase_folio_unico",
+)
+
 def ahora_utc():
     return datetime.now(timezone.utc)
 
@@ -136,6 +157,65 @@ def fecha_utc(valor):
         except ValueError:
             return None
     return None
+
+
+def crear_pase_digital(fecha_creacion):
+    """Crea la información privada del pase dentro del pedido confirmado."""
+    folio = f"TSM-{fecha_creacion:%Y%m%d}-{secrets.token_hex(3).upper()}"
+    return {
+        "folio_publico": folio,
+        "token_qr": secrets.token_urlsafe(32),
+        "estado": "ACTIVO",
+        "creado_en": fecha_creacion,
+        "vence_en": fecha_creacion + timedelta(days=PASE_VIGENCIA_DIAS),
+        "utilizado_en": None,
+        "validado_por": None,
+        "cancelado_en": None,
+        "vencido_en": None,
+    }
+
+
+def actualizar_pase_vencido(pedido):
+    """Marca VENCIDO de forma atómica cuando termina la vigencia del pase."""
+    if not pedido:
+        return pedido
+    pase = pedido.get("pase") or {}
+    vence = fecha_utc(pase.get("vence_en"))
+    ahora = ahora_utc()
+    if pase.get("estado") == "ACTIVO" and vence and vence <= ahora:
+        pedidos.update_one(
+            {
+                "_id": pedido["_id"],
+                "pase.estado": "ACTIVO",
+                "pase.vence_en": {"$lte": ahora},
+            },
+            {"$set": {"pase.estado": "VENCIDO", "pase.vencido_en": ahora}},
+        )
+        return pedidos.find_one({"_id": pedido["_id"]})
+    return pedido
+
+
+def url_publica_pase(token):
+    """Genera el enlace QR público usando APP_BASE_URL en Render."""
+    ruta = url_for("pase_publico", token=token)
+    base = os.environ.get("APP_BASE_URL", "").strip().rstrip("/")
+    if base:
+        return f"{base}{ruta}"
+    return url_for("pase_publico", token=token, _external=True)
+
+
+def extraer_codigo_pase(valor):
+    """Acepta token, folio o URL pública incluida dentro del QR."""
+    codigo = str(valor or "").strip()
+    if not codigo:
+        return ""
+    if codigo.startswith(("https://", "http://")):
+        partes = [unquote(parte) for parte in urlparse(codigo).path.split("/") if parte]
+        if "pase" in partes:
+            posicion = partes.index("pase")
+            if posicion + 1 < len(partes):
+                return partes[posicion + 1]
+    return codigo
 
 
 def precio_seguro(valor, predeterminado=0.0):
@@ -1142,6 +1222,17 @@ def resultados_catalogo():
     return render_template("_product_grid.html", productos=lista, busqueda=q, next_url=url_for("tienda") + (("?" + request.query_string.decode("utf-8")) if request.query_string else "") + "#catalogo")
 
 
+@app.route("/sw.js")
+def service_worker():
+    respuesta = send_file(
+        os.path.join(app.static_folder, "sw.js"),
+        mimetype="application/javascript",
+    )
+    respuesta.headers["Service-Worker-Allowed"] = "/"
+    respuesta.headers["Cache-Control"] = "no-cache"
+    return respuesta
+
+
 @app.route("/salud")
 @app.route("/api/salud")
 def salud():
@@ -1552,6 +1643,8 @@ def confirmar_checkout():
                     "estado_pago": "DEMO: no se realizó ningún cobro",
                     "estado_pedido": "Recibido",
                     "creado_en": ahora,
+                    # SmartPass: el pase se crea en el mismo pedido y transacción.
+                    "pase": crear_pase_digital(ahora),
                 }
                 resultado_pedido = pedidos.insert_one(pedido, session=mongo_session)
                 reservas_confirmadas = reservas.update_many(
@@ -1603,6 +1696,153 @@ def confirmacion_compra(id):
     if not es_administrador(usuario) and pedido.get("usuario_id") != str(usuario["_id"]):
         abort(404, description="El pedido no existe.")
     return render_template("confirmacion.html", pedido=pedido)
+
+
+# ------------------------------ SMARTPASS: PASE DIGITAL --------------------
+@app.route("/pase/<token>")
+def pase_publico(token):
+    pedido = pedidos.find_one({"pase.token_qr": token})
+    if not pedido:
+        abort(404, description="El pase no existe.")
+    pedido = actualizar_pase_vencido(pedido)
+    return render_template(
+        "pase_publico.html",
+        pedido=pedido,
+        url_pase=url_publica_pase(token),
+    )
+
+
+@app.route("/qr/pase/<token>.png")
+def qr_pase(token):
+    pedido = pedidos.find_one({"pase.token_qr": token})
+    if not pedido:
+        abort(404, description="El pase no existe.")
+    imagen = qrcode.make(url_publica_pase(token), box_size=9, border=4)
+    salida = BytesIO()
+    imagen.save(salida, format="PNG")
+    salida.seek(0)
+    respuesta = send_file(
+        salida,
+        mimetype="image/png",
+        download_name=f"TSM-PASE-{pedido.get('pase', {}).get('folio_publico', 'QR')}.png",
+        max_age=60,
+    )
+    respuesta.headers["X-Content-Type-Options"] = "nosniff"
+    return respuesta
+
+
+@app.route("/admin/pases")
+@requiere_admin
+def admin_pases():
+    ahora = ahora_utc()
+    pedidos.update_many(
+        {"pase.estado": "ACTIVO", "pase.vence_en": {"$lte": ahora}},
+        {"$set": {"pase.estado": "VENCIDO", "pase.vencido_en": ahora}},
+    )
+    filtro_pases = {"pase.token_qr": {"$exists": True}}
+    stats = {
+        "total": pedidos.count_documents(filtro_pases),
+        "activos": pedidos.count_documents({"pase.estado": "ACTIVO"}),
+        "utilizados": pedidos.count_documents({"pase.estado": "UTILIZADO"}),
+        "vencidos": pedidos.count_documents({"pase.estado": "VENCIDO"}),
+        "cancelados": pedidos.count_documents({"pase.estado": "CANCELADO"}),
+    }
+    conteo_productos = {}
+    for pedido in pedidos.find(filtro_pases, {"items": 1}):
+        for item in pedido.get("items", []):
+            nombre = item.get("nombre", "Producto")
+            conteo_productos[nombre] = conteo_productos.get(nombre, 0) + entero_seguro(item.get("cantidad", 0))
+    mas_solicitados = sorted(conteo_productos.items(), key=lambda x: x[1], reverse=True)[:5]
+    ultimas_validaciones = list(
+        pedidos.find(
+            {"pase.utilizado_en": {"$ne": None}},
+            {"pase": 1, "cliente.nombre": 1, "items": 1},
+        ).sort("pase.utilizado_en", -1).limit(15)
+    )
+    return render_template(
+        "admin_pases.html",
+        stats=stats,
+        mas_solicitados=mas_solicitados,
+        ultimas_validaciones=ultimas_validaciones,
+        actualizado_en=ahora,
+    )
+
+
+@app.route("/admin/pases/validador")
+@requiere_admin
+def admin_validador_pases():
+    return render_template("validar_pases.html")
+
+
+@app.route("/api/admin/pases/validar", methods=["POST"])
+@requiere_admin
+def api_validar_pase():
+    csrf_enviado = request.headers.get("X-CSRF-Token", "")
+    csrf_esperado = session.get("_csrf_token", "")
+    if not csrf_esperado or not csrf_enviado or not compare_digest(csrf_esperado, csrf_enviado):
+        return jsonify({"ok": False, "codigo": "CSRF_INVALIDO", "mensaje": "Recarga el validador e inténtalo nuevamente."}), 400
+
+    datos = request.get_json(silent=True) or {}
+    codigo_original = str(datos.get("codigo", "")).strip()
+    codigo = extraer_codigo_pase(codigo_original)
+    if not codigo:
+        return jsonify({"ok": False, "codigo": "CODIGO_VACIO", "mensaje": "Escribe o escanea un folio o código QR."}), 400
+
+    pedido = pedidos.find_one({"pase.token_qr": codigo})
+    if not pedido:
+        pedido = pedidos.find_one({"pase.folio_publico": codigo.upper()})
+    if not pedido:
+        return jsonify({"ok": False, "codigo": "PASE_NO_ENCONTRADO", "mensaje": "No existe un pase con ese código."}), 404
+
+    pedido = actualizar_pase_vencido(pedido)
+    estado_actual = (pedido.get("pase") or {}).get("estado", "")
+    if estado_actual != "ACTIVO":
+        mensajes = {
+            "UTILIZADO": ("PASE_UTILIZADO", "Este pase ya fue utilizado."),
+            "VENCIDO": ("PASE_VENCIDO", "La vigencia de este pase terminó."),
+            "CANCELADO": ("PASE_CANCELADO", "Este pedido fue cancelado."),
+        }
+        codigo_error, mensaje = mensajes.get(
+            estado_actual,
+            ("PASE_NO_VALIDO", "El pase no se encuentra activo."),
+        )
+        return jsonify({"ok": False, "codigo": codigo_error, "mensaje": mensaje, "estado": estado_actual, "folio": (pedido.get("pase") or {}).get("folio_publico", "")}), 409
+
+    ahora = ahora_utc()
+    admin = usuario_actual()
+    resultado = pedidos.update_one(
+        {
+            "_id": pedido["_id"],
+            "pase.estado": "ACTIVO",
+            "pase.vence_en": {"$gt": ahora},
+        },
+        {"$set": {
+            "pase.estado": "UTILIZADO",
+            "pase.utilizado_en": ahora,
+            "pase.validado_por": str(admin.get("_id", "")),
+        }},
+    )
+    if resultado.modified_count != 1:
+        pedido = actualizar_pase_vencido(pedidos.find_one({"_id": pedido["_id"]}))
+        estado_actual = (pedido.get("pase") or {}).get("estado", "")
+        mensajes = {
+            "UTILIZADO": ("PASE_UTILIZADO", "Este pase ya fue utilizado."),
+            "VENCIDO": ("PASE_VENCIDO", "La vigencia de este pase terminó."),
+            "CANCELADO": ("PASE_CANCELADO", "Este pedido fue cancelado."),
+        }
+        codigo_error, mensaje = mensajes.get(estado_actual, ("PASE_NO_VALIDO", "No fue posible validar el pase."))
+        return jsonify({"ok": False, "codigo": codigo_error, "mensaje": mensaje, "estado": estado_actual, "folio": (pedido.get("pase") or {}).get("folio_publico", "")}), 409
+
+    pedido_actualizado = pedidos.find_one({"_id": pedido["_id"]})
+    return jsonify({
+        "ok": True,
+        "codigo": "ACEPTADO",
+        "mensaje": "Pase aceptado. El acceso quedó registrado.",
+        "estado": "UTILIZADO",
+        "folio": pedido_actualizado.get("pase", {}).get("folio_publico", ""),
+        "utilizado_en": ahora.isoformat(),
+        "productos": [item.get("nombre", "Producto") for item in pedido_actualizado.get("items", [])],
+    }), 200
 
 
 # ------------------------------ HISTORIAL -----------------------------------
@@ -1802,7 +2042,15 @@ def admin_actualizar_pedido(id):
     estado = request.form.get("estado_pedido", "")
     if not ObjectId.is_valid(id) or estado not in ESTADOS_PEDIDO:
         abort(400, description="El pedido o su estado no son válidos.")
-    pedidos.update_one({"_id": ObjectId(id)}, {"$set": {"estado_pedido": estado, "actualizado_en": ahora_utc()}})
+    pedido_id = ObjectId(id)
+    ahora = ahora_utc()
+    pedidos.update_one({"_id": pedido_id}, {"$set": {"estado_pedido": estado, "actualizado_en": ahora}})
+    if estado == "Cancelado":
+        # Un pedido cancelado invalida su pase si todavía no se ha utilizado.
+        pedidos.update_one(
+            {"_id": pedido_id, "pase.estado": "ACTIVO"},
+            {"$set": {"pase.estado": "CANCELADO", "pase.cancelado_en": ahora}},
+        )
     flash("Estado del pedido actualizado.", "success")
     return redirect(url_for("admin_pedidos"))
 

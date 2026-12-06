@@ -122,3 +122,20 @@ footer { font-size: .82rem; }
 .product-purchase-form select { min-width: 130px; }
 .admin-table code { overflow-wrap: anywhere; }
 @media (max-width: 575.98px) { .favorite-button { width: 34px; height: 34px; } .detail-heart { width: 42px; height: 42px; } .catalog-filters { padding: .75rem; } }
+
+
+/* SmartPass integrado: pases digitales, validacion y PWA */
+.smartpass-card { border: 1px solid var(--line); border-radius: 1.15rem; background: #fff; padding: clamp(1rem, 3vw, 1.5rem); }
+.pass-qr-img { display: block; width: min(100%, 230px); aspect-ratio: 1 / 1; object-fit: contain; margin: 0 auto; background: #fff; border: 1px solid #e5e5e0; border-radius: .8rem; padding: .5rem; }
+.pass-state { display: inline-flex; align-items: center; border-radius: 999px; padding: .35rem .7rem; font-size: .72rem; font-weight: 850; letter-spacing: .06em; background: #eee; color: #222; }
+.pass-activo { background: #e2f4e8; color: #17633a; }
+.pass-utilizado { background: #e6e8ec; color: #303744; }
+.pass-vencido { background: #fff1d6; color: #855600; }
+.pass-cancelado { background: #fde3e3; color: #9a2525; }
+.qr-camera-stage { position: relative; overflow: hidden; min-height: 260px; border-radius: 1rem; background: #111; display: grid; place-items: center; }
+.qr-camera-stage video { display: none; width: 100%; max-height: 420px; object-fit: cover; }
+.qr-camera-stage video.is-visible { display: block; }
+.qr-camera-placeholder { color: #fff; text-align: center; padding: 2rem; }
+.qr-camera-placeholder[hidden] { display: none; }
+#pasesChart { max-height: 330px; }
+@media (max-width: 575.98px) { .qr-camera-stage { min-height: 210px; } .smartpass-card .summary-line { font-size: .88rem; } }

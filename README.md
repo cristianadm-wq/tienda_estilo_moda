@@ -89,3 +89,14 @@ Consulta `GUIA_PROYECTO_FINAL.pdf` (guía paso a paso), `GUIA_PROYECTO_FINAL.md`
 ## Pago
 
 El checkout sigue siendo de demostración. No solicita ni procesa datos bancarios y no realiza cobros reales.
+
+
+## SmartPass - pase digital de pedidos
+
+Cada pedido de demostración confirmado incluye un subdocumento `pase` con folio único, token QR, estado, fecha de creación, vencimiento y fecha de utilización. El QR abre `/pase/<token>`; la validación administrativa acepta el primer uso y rechaza los siguientes.
+
+La vigencia predeterminada del pase de retiro es de 7 días y puede configurarse con `PASE_VIGENCIA_DIAS`. La reserva temporal del carrito sigue siendo independiente y dura cinco minutos (`TIEMPO_RESERVA_MINUTOS`).
+
+Rutas nuevas: `/pase/<token>`, `/qr/pase/<token>.png`, `/admin/pases`, `/admin/pases/validador` y `POST /api/admin/pases/validar`.
+
+PWA: `static/manifest.webmanifest`, `static/sw.js`, `/sw.js`, `static/offline.html` e iconos `static/icons/`.

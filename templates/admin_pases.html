@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block titulo %}Pases SmartPass · Administración{% endblock %}
+{% block encabezado %}Pases digitales y validaciones{% endblock %}
+{% block bajada %}Consulta los pases emitidos por pedidos, su estado y los últimos accesos registrados en MongoDB.{% endblock %}
+{% block contenido %}
+<div class="d-flex flex-wrap gap-2 mb-4"><a class="btn btn-dark" href="{{ url_for('admin_validador_pases') }}">Abrir validador QR</a><a class="btn btn-outline-dark" href="{{ url_for('admin_pedidos') }}">Ver pedidos</a></div>
+<div class="row g-3 mb-4">
+  {% for label, value, detail in [('Pases emitidos',stats.total,'Pedidos con pase QR'),('Activos',stats.activos,'Listos para validar'),('Utilizados',stats.utilizados,'Accesos aceptados'),('Vencidos',stats.vencidos,'Fuera de vigencia'),('Cancelados',stats.cancelados,'Pedidos anulados')] %}
+  <div class="col-6 col-xl"><div class="stat-card"><span class="small text-secondary">{{ label }}</span><div class="stat-value">{{ value }}</div><span class="small text-secondary">{{ detail }}</span></div></div>
+  {% endfor %}
+</div>
+<div class="row g-4">
+  <div class="col-lg-6"><section class="admin-card card h-100"><div class="card-body"><h2 class="h5 fw-bold">Resumen de estados</h2><canvas id="pasesChart" aria-label="Gráfica de estados de pases"></canvas><p class="small text-secondary mt-3 mb-0">Datos consultados desde la colección de pedidos. Actualizado: {{ actualizado_en|fecha_corta }}</p></div></section></div>
+  <div class="col-lg-6"><section class="admin-card card h-100"><div class="card-body"><h2 class="h5 fw-bold">Productos más solicitados</h2>{% if mas_solicitados %}<ol class="list-group list-group-numbered">{% for nombre,cantidad in mas_solicitados %}<li class="list-group-item d-flex justify-content-between"><span>{{ nombre }}</span><strong>{{ cantidad }}</strong></li>{% endfor %}</ol>{% else %}<p class="text-secondary">Todavía no hay pedidos con pase.</p>{% endif %}</div></section></div>
+</div>
+<section class="admin-card card mt-4"><div class="card-body"><h2 class="h5 fw-bold">Últimas validaciones</h2><div class="table-responsive"><table class="table admin-table align-middle"><thead><tr><th>Folio</th><th>Cliente</th><th>Productos</th><th>Estado</th><th>Fecha de uso</th></tr></thead><tbody>
+{% for p in ultimas_validaciones %}<tr><td><code>{{ p.pase.folio_publico }}</code></td><td>{{ p.cliente.nombre }}</td><td>{% for item in p.get('items', []) %}<div class="small">{{ item.nombre }} × {{ item.cantidad }}</div>{% endfor %}</td><td><span class="pass-state pass-{{ p.pase.estado|lower }}">{{ p.pase.estado }}</span></td><td>{{ p.pase.utilizado_en|fecha_corta }}</td></tr>{% else %}<tr><td colspan="5" class="text-secondary text-center">Todavía no hay validaciones.</td></tr>{% endfor %}
+</tbody></table></div></div></section>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const canvas = document.getElementById('pasesChart');
+if (canvas && window.Chart) {
+  new Chart(canvas, {
+    type: 'doughnut',
+    data: {
+      labels: ['Activos', 'Utilizados', 'Vencidos', 'Cancelados'],
+      datasets: [{ data: {{ [stats.activos, stats.utilizados, stats.vencidos, stats.cancelados]|tojson }} }]
+    },
+    options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
+  });
+}
+</script>
+{% endblock %}

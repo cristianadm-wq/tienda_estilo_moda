@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block titulo %}Validar pase QR · Tienda Estilo Moda{% endblock %}
+{% block encabezado %}Validar pase QR{% endblock %}
+{% block bajada %}Escanea el pase del cliente o escribe su folio. La API consulta MongoDB y permite utilizarlo una sola vez.{% endblock %}
+{% block contenido %}
+<div class="row g-4">
+  <div class="col-lg-7">
+    <section class="admin-card card"><div class="card-body p-3 p-lg-4">
+      <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center"><h2 class="h5 fw-bold mb-0">Escáner de cámara</h2><span class="small text-secondary">Requiere HTTPS y permiso de cámara</span></div>
+      <div class="qr-camera-stage mt-3"><video id="qrVideo" playsinline muted></video><div id="cameraPlaceholder" class="qr-camera-placeholder">La cámara aparecerá aquí cuando la inicies.</div></div>
+      <div class="d-flex flex-wrap gap-2 mt-3"><button class="btn btn-dark" id="startCamera" type="button">Iniciar cámara</button><button class="btn btn-outline-dark" id="stopCamera" type="button" disabled>Detener cámara</button></div>
+      <p class="small text-secondary mt-2 mb-0">Si no puedes conceder permiso, utiliza la entrada manual del folio como alternativa.</p>
+    </div></section>
+  </div>
+  <div class="col-lg-5">
+    <section class="admin-card card"><div class="card-body p-3 p-lg-4">
+      <h2 class="h5 fw-bold">Validación manual</h2>
+      <form id="manualPassForm"><input type="hidden" id="csrfToken" value="{{ csrf_token() }}"><label for="passCode" class="form-label">Token, enlace QR o folio público</label><input class="form-control" id="passCode" maxlength="300" autocomplete="off" placeholder="TSM-20261206-ABC123" required><button class="btn btn-dark w-100 mt-3" type="submit">Validar pase</button></form>
+      <div id="validationResult" class="alert alert-secondary mt-3 mb-0" role="status" aria-live="polite">Aún no se ha validado ningún pase.</div>
+      <button class="btn btn-outline-dark btn-sm mt-3" id="scanNext" type="button" disabled>Escanear otro pase</button>
+    </div></section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<script src="{{ url_for('static', filename='js/validar_pases.js') }}"></script>
+{% endblock %}
