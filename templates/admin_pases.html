@@ -112,29 +112,67 @@
 </section>
 {% endblock %}
 
+
 {% block scripts %}
+
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+
+<!-- Datos de MongoDB procesados por Flask -->
+<script type="application/json" id="pasesChartData">
+{{ [stats.activos, stats.utilizados, stats.vencidos, stats.cancelados]|tojson }}
+</script>
+
+<!-- Construcción de la gráfica -->
 <script>
 (() => {
-    const canvas = document.getElementById("pasesChart");
-    if (!canvas || !window.Chart) return;
 
-    const valores = {{ [stats.activos, stats.utilizados, stats.vencidos, stats.cancelados]|tojson }};
+    const canvas = document.getElementById("pasesChart");
+    const datosElement = document.getElementById("pasesChartData");
+
+    if (!canvas || !datosElement || !window.Chart) {
+        console.warn("No se pudo cargar la gráfica de SmartPass.");
+        return;
+    }
+
+    let valores = [];
+
+    try {
+        valores = JSON.parse(datosElement.textContent);
+    } catch (error) {
+        console.error("Error al leer los datos de la gráfica:", error);
+        return;
+    }
 
     new Chart(canvas, {
         type: "doughnut",
+
         data: {
-            labels: ["Activos", "Utilizados", "Vencidos", "Cancelados"],
-            datasets: [{ data: valores }]
+            labels: [
+                "Activos",
+                "Utilizados",
+                "Vencidos",
+                "Cancelados"
+            ],
+
+            datasets: [{
+                label: "Pases SmartPass",
+                data: valores
+            }]
         },
+
         options: {
             responsive: true,
             maintainAspectRatio: true,
+
             plugins: {
-                legend: { position: "bottom" }
+                legend: {
+                    position: "bottom"
+                }
             }
         }
     });
+
 })();
 </script>
+
 {% endblock %}
