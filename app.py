@@ -51,6 +51,7 @@ usuarios = base_datos["usuarios"]
 cupones = base_datos["cupones"]
 resenas = base_datos["resenas"]
 reservas = base_datos["reservas"]
+validaciones_pases = base_datos["validaciones_pases"]
 alumnos = productos  # Alias para conservar compatibilidad con la práctica CRUD.
 
 ESTADOS_VALIDOS = ("Disponible", "Agotado")
@@ -136,6 +137,17 @@ pedidos.create_index(
     name="pedido_pase_folio_unico",
 )
 
+# SmartPass: índices del historial de validaciones.
+validaciones_pases.create_index(
+    [("creado_en", -1)],
+    name="validaciones_pases_fecha",
+)
+
+validaciones_pases.create_index(
+    [("pedido_id", 1), ("creado_en", -1)],
+    name="validaciones_pases_pedido_fecha",
+)
+
 def ahora_utc():
     return datetime.now(timezone.utc)
 
@@ -216,6 +228,46 @@ def extraer_codigo_pase(valor):
             if posicion + 1 < len(partes):
                 return partes[posicion + 1]
     return codigo
+
+def registrar_validacion_pase(
+    pedido,
+    resultado,
+    motivo,
+    estado_pase=None
+):
+    """Guarda cada intento de validación en MongoDB Atlas."""
+
+    pase = (pedido or {}).get("pase") or {}
+    cliente = (pedido or {}).get("cliente") or {}
+    admin = usuario_actual()
+
+    documento = {
+        "pedido_id": pedido.get("_id") if pedido else None,
+
+        "folio_publico": pase.get("folio_publico"),
+
+        "cliente_nombre": cliente.get("nombre", ""),
+
+        "resultado": resultado,
+
+        "motivo": motivo,
+
+        "estado_pase": (
+            estado_pase
+            or pase.get("estado")
+            or "NO_ENCONTRADO"
+        ),
+
+        "validado_por": (
+            str(admin.get("_id"))
+            if admin and admin.get("_id")
+            else None
+        ),
+
+        "creado_en": ahora_utc(),
+    }
+
+    validaciones_pases.insert_one(documento)
 
 
 def precio_seguro(valor, predeterminado=0.0):
@@ -1735,30 +1787,56 @@ def qr_pase(token):
 @requiere_admin
 def admin_pases():
     ahora = ahora_utc()
+
+    # Actualiza los pases activos cuya vigencia ya terminó.
     pedidos.update_many(
-        {"pase.estado": "ACTIVO", "pase.vence_en": {"$lte": ahora}},
-        {"$set": {"pase.estado": "VENCIDO", "pase.vencido_en": ahora}},
+        {
+            "pase.estado": "ACTIVO",
+            "pase.vence_en": {"$lte": ahora},
+        },
+        {
+            "$set": {
+                "pase.estado": "VENCIDO",
+                "pase.vencido_en": ahora,
+            }
+        },
     )
+
     filtro_pases = {"pase.token_qr": {"$exists": True}}
+
+    # Indicadores calculados desde MongoDB, no desde datos del navegador.
     stats = {
         "total": pedidos.count_documents(filtro_pases),
         "activos": pedidos.count_documents({"pase.estado": "ACTIVO"}),
         "utilizados": pedidos.count_documents({"pase.estado": "UTILIZADO"}),
         "vencidos": pedidos.count_documents({"pase.estado": "VENCIDO"}),
         "cancelados": pedidos.count_documents({"pase.estado": "CANCELADO"}),
+        "intentos": validaciones_pases.count_documents({}),
     }
+
+    # Cuenta unidades por nombre de producto para mostrar los más solicitados.
     conteo_productos = {}
     for pedido in pedidos.find(filtro_pases, {"items": 1}):
         for item in pedido.get("items", []):
             nombre = item.get("nombre", "Producto")
-            conteo_productos[nombre] = conteo_productos.get(nombre, 0) + entero_seguro(item.get("cantidad", 0))
-    mas_solicitados = sorted(conteo_productos.items(), key=lambda x: x[1], reverse=True)[:5]
+            conteo_productos[nombre] = (
+                conteo_productos.get(nombre, 0)
+                + entero_seguro(item.get("cantidad", 0))
+            )
+
+    mas_solicitados = sorted(
+        conteo_productos.items(),
+        key=lambda elemento: elemento[1],
+        reverse=True,
+    )[:5]
+
+    # Incluye aceptaciones y rechazos, porque cada intento se guarda por separado.
     ultimas_validaciones = list(
-        pedidos.find(
-            {"pase.utilizado_en": {"$ne": None}},
-            {"pase": 1, "cliente.nombre": 1, "items": 1},
-        ).sort("pase.utilizado_en", -1).limit(15)
+        validaciones_pases.find({})
+        .sort("creado_en", -1)
+        .limit(15)
     )
+
     return render_template(
         "admin_pases.html",
         stats=stats,
@@ -1779,23 +1857,55 @@ def admin_validador_pases():
 def api_validar_pase():
     csrf_enviado = request.headers.get("X-CSRF-Token", "")
     csrf_esperado = session.get("_csrf_token", "")
-    if not csrf_esperado or not csrf_enviado or not compare_digest(csrf_esperado, csrf_enviado):
-        return jsonify({"ok": False, "codigo": "CSRF_INVALIDO", "mensaje": "Recarga el validador e inténtalo nuevamente."}), 400
+    if (
+        not csrf_esperado
+        or not csrf_enviado
+        or not compare_digest(csrf_esperado, csrf_enviado)
+    ):
+        return jsonify({
+            "ok": False,
+            "codigo": "CSRF_INVALIDO",
+            "mensaje": "Recarga el validador e inténtalo nuevamente.",
+        }), 400
 
     datos = request.get_json(silent=True) or {}
     codigo_original = str(datos.get("codigo", "")).strip()
     codigo = extraer_codigo_pase(codigo_original)
-    if not codigo:
-        return jsonify({"ok": False, "codigo": "CODIGO_VACIO", "mensaje": "Escribe o escanea un folio o código QR."}), 400
 
+    if not codigo:
+        registrar_validacion_pase(
+            None,
+            "RECHAZADO",
+            "CODIGO_VACIO",
+            "NO_ENCONTRADO",
+        )
+        return jsonify({
+            "ok": False,
+            "codigo": "CODIGO_VACIO",
+            "mensaje": "Escribe o escanea un folio o código QR.",
+        }), 400
+
+    # Busca primero el token QR y después el folio que puede escribirse manualmente.
     pedido = pedidos.find_one({"pase.token_qr": codigo})
     if not pedido:
         pedido = pedidos.find_one({"pase.folio_publico": codigo.upper()})
+
     if not pedido:
-        return jsonify({"ok": False, "codigo": "PASE_NO_ENCONTRADO", "mensaje": "No existe un pase con ese código."}), 404
+        registrar_validacion_pase(
+            None,
+            "RECHAZADO",
+            "PASE_NO_ENCONTRADO",
+            "NO_ENCONTRADO",
+        )
+        return jsonify({
+            "ok": False,
+            "codigo": "PASE_NO_ENCONTRADO",
+            "mensaje": "No existe un pase con ese código.",
+        }), 404
 
     pedido = actualizar_pase_vencido(pedido)
     estado_actual = (pedido.get("pase") or {}).get("estado", "")
+
     if estado_actual != "ACTIVO":
         mensajes = {
             "UTILIZADO": ("PASE_UTILIZADO", "Este pase ya fue utilizado."),
@@ -1806,42 +1916,98 @@ def api_validar_pase():
             estado_actual,
             ("PASE_NO_VALIDO", "El pase no se encuentra activo."),
         )
-        return jsonify({"ok": False, "codigo": codigo_error, "mensaje": mensaje, "estado": estado_actual, "folio": (pedido.get("pase") or {}).get("folio_publico", "")}), 409
+        registrar_validacion_pase(
+            pedido,
+            "RECHAZADO",
+            codigo_error,
+            estado_actual,
+        )
+        return jsonify({
+            "ok": False,
+            "codigo": codigo_error,
+            "mensaje": mensaje,
+            "estado": estado_actual,
+            "folio": (pedido.get("pase") or {}).get("folio_publico", ""),
+        }), 409
 
     ahora = ahora_utc()
-    admin = usuario_actual()
+    admin = usuario_actual() or {}
+
+    # Actualización condicional: solo un escaneo puede cambiar ACTIVO a UTILIZADO.
     resultado = pedidos.update_one(
         {
             "_id": pedido["_id"],
             "pase.estado": "ACTIVO",
             "pase.vence_en": {"$gt": ahora},
         },
-        {"$set": {
-            "pase.estado": "UTILIZADO",
-            "pase.utilizado_en": ahora,
-            "pase.validado_por": str(admin.get("_id", "")),
-        }},
+        {
+            "$set": {
+                "pase.estado": "UTILIZADO",
+                "pase.utilizado_en": ahora,
+                "pase.validado_por": str(admin.get("_id", "")),
+            }
+        },
     )
+
     if resultado.modified_count != 1:
-        pedido = actualizar_pase_vencido(pedidos.find_one({"_id": pedido["_id"]}))
-        estado_actual = (pedido.get("pase") or {}).get("estado", "")
+        pedido_actual = pedidos.find_one({"_id": pedido["_id"]})
+        if not pedido_actual:
+            registrar_validacion_pase(
+                None,
+                "RECHAZADO",
+                "PASE_NO_ENCONTRADO",
+                "NO_ENCONTRADO",
+            )
+            return jsonify({
+                "ok": False,
+                "codigo": "PASE_NO_ENCONTRADO",
+                "mensaje": "El pedido ya no existe.",
+            }), 404
+
+        pedido_actual = actualizar_pase_vencido(pedido_actual)
+        estado_actual = (pedido_actual.get("pase") or {}).get("estado", "")
         mensajes = {
             "UTILIZADO": ("PASE_UTILIZADO", "Este pase ya fue utilizado."),
             "VENCIDO": ("PASE_VENCIDO", "La vigencia de este pase terminó."),
             "CANCELADO": ("PASE_CANCELADO", "Este pedido fue cancelado."),
         }
-        codigo_error, mensaje = mensajes.get(estado_actual, ("PASE_NO_VALIDO", "No fue posible validar el pase."))
-        return jsonify({"ok": False, "codigo": codigo_error, "mensaje": mensaje, "estado": estado_actual, "folio": (pedido.get("pase") or {}).get("folio_publico", "")}), 409
+        codigo_error, mensaje = mensajes.get(
+            estado_actual,
+            ("PASE_NO_VALIDO", "No fue posible validar el pase."),
+        )
+        registrar_validacion_pase(
+            pedido_actual,
+            "RECHAZADO",
+            codigo_error,
+            estado_actual,
+        )
+        return jsonify({
+            "ok": False,
+            "codigo": codigo_error,
+            "mensaje": mensaje,
+            "estado": estado_actual,
+            "folio": (pedido_actual.get("pase") or {}).get("folio_publico", ""),
+        }), 409
 
     pedido_actualizado = pedidos.find_one({"_id": pedido["_id"]})
+    registrar_validacion_pase(
+        pedido_actualizado,
+        "ACEPTADO",
+        "PRIMER_USO",
+        "UTILIZADO",
+    )
+
     return jsonify({
         "ok": True,
         "codigo": "ACEPTADO",
         "mensaje": "Pase aceptado. El acceso quedó registrado.",
         "estado": "UTILIZADO",
-        "folio": pedido_actualizado.get("pase", {}).get("folio_publico", ""),
+        "folio": (pedido_actualizado.get("pase") or {}).get("folio_publico", ""),
         "utilizado_en": ahora.isoformat(),
-        "productos": [item.get("nombre", "Producto") for item in pedido_actualizado.get("items", [])],
+        "productos": [
+            item.get("nombre", "Producto")
+            for item in pedido_actualizado.get("items", [])
+        ],
     }), 200
 
 
